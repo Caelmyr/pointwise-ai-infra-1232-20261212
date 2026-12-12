@@ -1,0 +1,10 @@
+{
+  "segments": [
+    {"segment_id": "a1", "round_id": "ROUND-88", "flight_id": "CA101", "weight": "23", "revision": 2, "config_version": 52},
+    {"segment_id": "a2", "round_id": "ROUND-88", "flight_id": "CA101", "weight": "18", "revision": 1, "config_version": 52},
+    {"segment_id": "m1", "round_id": "ROUND-88", "flight_id": "MU202", "weight": "25", "revision": 1, "config_version": 52},
+    {"segment_id": "m2", "round_id": "ROUND-88", "flight_id": "MU202", "weight": "21", "revision": 1, "config_version": 52},
+    {"segment_id": "c1", "round_id": "ROUND-88", "flight_id": "CZ303", "weight": "22", "revision": 1, "config_version": 52}
+  ]
+}
+

@@ -1,0 +1,11 @@
+services:
+  app:
+    build: .
+    ports:
+      - "24603:24603"
+    volumes:
+      - baggage-data:/data
+
+volumes:
+  baggage-data:
+
