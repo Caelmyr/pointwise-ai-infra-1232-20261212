@@ -5,7 +5,7 @@ from .reducer import (
     pending_flight_count, report_delta, round_statistics, close_ratio,
     average_bag_weight, fee_breakdown, total_segments,
 )
-from .digest import settlement_fingerprint
+from .digest import flight_fingerprint, settlement_fingerprint
 
 __all__ = [
     "FlightTotals",
@@ -21,6 +21,7 @@ __all__ = [
     "average_bag_weight",
     "fee_breakdown",
     "total_segments",
+    "flight_fingerprint",
     "settlement_fingerprint",
 ]
 

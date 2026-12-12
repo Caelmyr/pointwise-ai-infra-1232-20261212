@@ -19,14 +19,27 @@ def audit(store, round_id, report, plan):
     tickets = store.tickets(round_id)
     receipts = store.receipts(round_id)
     receipt_ids = {row.ticket_id for row in receipts}
+    flight_digests = {row.flight_id: row.fingerprint for row in report.flights}
     issues = []
+    covered = {}
     for ticket in tickets:
         if ticket.status == "settled" and ticket.ticket_id not in receipt_ids:
             issues.append("settled-ticket-without-receipt")
-        if ticket.fingerprint != report.fingerprint:
+        if ticket.kind == "flight":
+            expected = tuple(flight_digests.get(flight) for flight in ticket.flights)
+            if (ticket.target != f"flight:{ticket.flights[0]}"
+                    or len(ticket.flights) != 1):
+                issues.append("ticket-shape-mismatch")
+            if ticket.fingerprint not in expected:
+                issues.append("ticket-fingerprint-mismatch")
+        elif ticket.fingerprint != report.fingerprint:
             issues.append("ticket-fingerprint-mismatch")
-        if plan.pending and ticket.status == "pending":
+        if plan.pending and ticket.kind == "whole" and ticket.status == "pending":
             issues.append("ticket-while-flights-pending")
+        for flight in ticket.flights:
+            if flight in covered:
+                issues.append("duplicate-flight-coverage")
+            covered[flight] = ticket.ticket_id
     return AuditResult(
         round_id, report.fingerprint, ledger_fingerprint(store, round_id),
         len(tickets), len(receipts), tuple(plan.pending),

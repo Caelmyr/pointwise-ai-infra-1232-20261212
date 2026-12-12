@@ -3,10 +3,10 @@
   "config_version": 52,
   "allowance": "20",
   "fee_rate": "5",
+  "policy": "flight_first",
   "expected_keys": {
     "CA101": ["a1", "a2"],
     "MU202": ["m1", "m2"],
     "CZ303": ["c1", "c2"]
   }
 }
-

@@ -2,7 +2,7 @@
 import argparse
 import json
 
-from .demo import benchmark, fuzz, sample
+from .demo import benchmark, failure_probes, fuzz, sample
 from .http_api import serve
 from .workbench import Workbench
 
@@ -15,7 +15,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="rowledger")
     parser.add_argument("--db", default=":memory:")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("demo")
+    demo = commands.add_parser("demo")
+    demo.add_argument("--policy", choices=["flight_first", "whole_wait", "both"],
+                      default="flight_first")
+    probe = commands.add_parser("probe")
+    probe.add_argument("--round", default="ROUND-88-PROBE")
     bench = commands.add_parser("bench")
     bench.add_argument("--segments", type=int, default=2000)
     bench.add_argument("--runs", type=int, default=5)
@@ -29,7 +33,18 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "demo":
         with Workbench(args.db) as workbench:
-            emit(sample(workbench))
+            if args.policy == "both":
+                # The two strategies freeze different rounds, so the file DB
+                # keeps both side by side; the in-memory DB simply runs both.
+                emit({
+                    "flight_first": sample(workbench, "flight_first"),
+                    "whole_wait": sample(workbench, "whole_wait"),
+                })
+            else:
+                emit(sample(workbench, args.policy))
+    elif args.command == "probe":
+        with Workbench(args.db) as workbench:
+            emit(failure_probes(workbench, args.round))
     elif args.command == "bench":
         emit(benchmark(args.segments, args.runs))
     elif args.command == "fuzz":

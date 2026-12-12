@@ -1,12 +1,15 @@
 """Application service for baggage weight-round settlement."""
 from decimal import Decimal
 
-from .billing_ledger import BillingStore
+from .billing_ledger import BillingStore, LedgerError
 from .claims_gate import claim_ticket
 from .round_reconcile import audit, checkpoint
 from .segment_intake import SegmentIntake, merge_stored_segments, normalize_segments
 from .settlement_batch import plan_settlement
 from .weight_accumulator import accumulate_round
+
+
+POLICIES = ("flight_first", "whole_wait")
 
 
 class Workbench:
@@ -23,9 +26,12 @@ class Workbench:
         self.close()
 
     def configure(self, round_id, expected_keys, config_version=52,
-                  allowance="20", fee_rate="5"):
+                  allowance="20", fee_rate="5", policy="whole_wait"):
+        if policy not in POLICIES:
+            raise ValueError(f"unknown settlement policy {policy!r}")
         return self.store.configure(
-            round_id, config_version, allowance, fee_rate, expected_keys
+            round_id, config_version, allowance, fee_rate,
+            expected_keys, policy,
         )
 
     def ingest(self, rows):
@@ -58,16 +64,73 @@ class Workbench:
         )
 
     def prepare(self, round_id):
+        config = self.store.round_config(round_id)
+        policy = config["policy"]
         report = self.report(round_id)
-        plan = plan_settlement(report)
-        ticket = None
-        if plan.creates_claim:
-            ticket = self.store.issue_ticket(
-                round_id, plan.kind, "round", plan.scope,
-                plan.amount, plan.relation, report.config_version,
-                report.fingerprint,
-            ).payload()
-        return {"report": report.payload(), "plan": plan.payload(), "ticket": ticket}
+        plan = plan_settlement(report, policy)
+        tickets = []
+        if policy == "whole_wait":
+            ticket = self._prepare_whole(round_id, report, plan)
+            if ticket is not None:
+                tickets.append(ticket)
+            response_ticket = ticket
+        else:
+            tickets = self._prepare_flights(round_id, report, plan)
+            response_ticket = None
+        self._persist_state(round_id, policy, report, plan)
+        return {
+            "report": report.payload(),
+            "plan": plan.payload(),
+            "ticket": response_ticket,
+            "tickets": tickets,
+        }
+
+    def _prepare_whole(self, round_id, report, plan):
+        if not plan.creates_claim:
+            return None
+        record = self.store.issue_ticket(
+            round_id, plan.kind, "round", plan.scope,
+            plan.amount, plan.relation, report.config_version,
+            report.fingerprint,
+        )
+        return record.payload()
+
+    def _prepare_flights(self, round_id, report, plan):
+        already_covered = self.store.covered_flights(round_id)
+        issued = []
+        for claim in plan.claims:
+            if claim.flight_id in already_covered:
+                # Idempotent re-prepare: never re-pay a settled flight.
+                continue
+            if self._whole_ticket_exists(round_id):
+                raise LedgerError(
+                    f"flight {claim.flight_id} already covered by whole ticket"
+                )
+            record = self.store.issue_ticket(
+                round_id, "flight", claim.target, (claim.flight_id,),
+                claim.amount, plan.relation, report.config_version,
+                claim.fingerprint,
+            )
+            issued.append(record.payload())
+        return issued
+
+    def _whole_ticket_exists(self, round_id):
+        return any(
+            ticket.kind == "whole" for ticket in self.store.tickets(round_id)
+        )
+
+    def _persist_state(self, round_id, policy, report, plan):
+        missing = {
+            row.flight_id: list(row.missing_keys)
+            for row in report.flights if not row.closed
+        }
+        self.store.save_round_state(
+            round_id, policy, plan.action, plan.pending, missing,
+            report.config_version, report.fingerprint,
+        )
+
+    def state(self, round_id):
+        return self.store.round_state(round_id)
 
     def claim(self, ticket_id, target, version, fingerprint):
         return claim_ticket(self.store, ticket_id, target, version, fingerprint)
@@ -76,14 +139,16 @@ class Workbench:
         return [row.payload() for row in self.store.tickets(round_id)]
 
     def audit(self, round_id):
+        config = self.store.round_config(round_id)
         report = self.report(round_id)
-        plan = plan_settlement(report)
+        plan = plan_settlement(report, config["policy"])
         return audit(self.store, round_id, report, plan).payload()
 
     def snapshot(self, round_id):
+        config = self.store.round_config(round_id)
         report = self.report(round_id)
-        plan = plan_settlement(report)
-        return checkpoint(self.store, round_id, report, plan)
+        plan = plan_settlement(report, config["policy"])
+        return checkpoint(self.store, round_id, report, plan, config["policy"])
 
     def counts(self, round_id):
         return {
@@ -102,4 +167,3 @@ class SegmentView:
         self.revision = int(row["revision"])
         self.config_version = int(row["config_version"])
         self.raw = row
-

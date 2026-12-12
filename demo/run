@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Reproducible Rowledger walkthrough: flight-first settlement (selected),
+# whole-wait comparison, failure probes, restart readback, and full tests.
+# Python 3.11 standard library only.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+export PYTHONPATH=src
+WORKDIR="$(mktemp -d)"
+DB="$WORKDIR/baggage.db"
+trap 'rm -rf "$WORKDIR"' EXIT
+
+echo "== 1. unit tests =="
+python3 -m unittest discover -s tests -p "test_*.py"
+
+echo
+echo "== 2. flight-first demo (selected strategy), fresh DB =="
+python3 -m rowledger --db "$DB" demo --policy flight_first \
+  | python3 -m json.tool
+
+echo
+echo "== 3. failure probes: bad target / stale summary / wrong config / repeat =="
+python3 -m rowledger --db "$DB" probe --round PROBE-1 \
+  | python3 -m json.tool
+
+echo
+echo "== 4. whole-wait comparison in the same DB (separate round) =="
+python3 -m rowledger --db "$DB" demo --policy whole_wait \
+  | python3 -m json.tool
+
+echo
+echo "== 5. restart readback from SQLite =="
+python3 - "$DB" <<'PY'
+import sys
+from rowledger.workbench import Workbench
+path = sys.argv[1]
+with Workbench(path) as workbench:
+    for round_id in ("ROUND-88", "ROUND-99", "PROBE-1"):
+        state = workbench.state(round_id)
+        tickets = workbench.tickets(round_id)
+        receipts = workbench.store.receipts(round_id)
+        print({
+            "round_id": round_id,
+            "policy": state["policy"],
+            "pending_flights": state["pending_flights"],
+            "tickets": [(t["flights"], t["kind"], t["status"], t["amount"])
+                        for t in tickets],
+            "receipts": [(r.target, r.amount) for r in receipts],
+            "audit_valid": workbench.audit(round_id)["valid"],
+        })
+PY
+
+echo
+echo "== 6. bench and fuzz =="
+python3 -m rowledger bench --segments 2000 --runs 5
+python3 -m rowledger fuzz --segments 80 --turns 20 --seed 17
+echo
+echo "OK: walkthrough finished; DB was $DB"

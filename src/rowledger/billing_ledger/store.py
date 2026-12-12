@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS rounds (
     config_version INTEGER NOT NULL,
     allowance TEXT NOT NULL,
     fee_rate TEXT NOT NULL,
-    expected_keys TEXT NOT NULL
+    expected_keys TEXT NOT NULL,
+    policy TEXT NOT NULL DEFAULT 'whole_wait'
 );
 CREATE TABLE IF NOT EXISTS segments (
     round_id TEXT NOT NULL,
@@ -43,7 +44,25 @@ CREATE TABLE IF NOT EXISTS receipts (
     amount TEXT NOT NULL,
     fingerprint TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS round_state (
+    round_id TEXT PRIMARY KEY,
+    policy TEXT NOT NULL,
+    action TEXT NOT NULL,
+    pending_flights TEXT NOT NULL,
+    missing_segments TEXT NOT NULL,
+    config_version INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 """
+
+# Columns added after the first release; applied idempotently on open.
+MIGRATIONS = (
+    (
+        "rounds", "policy",
+        "ALTER TABLE rounds ADD COLUMN policy TEXT NOT NULL DEFAULT 'whole_wait'",
+    ),
+)
 
 
 class BillingStore:
@@ -54,6 +73,17 @@ class BillingStore:
         self.connection = sqlite3.connect(path, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
         self.connection.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self):
+        for table, column, statement in MIGRATIONS:
+            columns = {
+                row["name"] for row in self.connection.execute(
+                    f"PRAGMA table_info({table})"
+                )
+            }
+            if column not in columns:
+                self.connection.execute(statement)
 
     def close(self):
         self.connection.close()
@@ -64,7 +94,10 @@ class BillingStore:
     def __exit__(self, *_):
         self.close()
 
-    def configure(self, round_id, config_version, allowance, fee_rate, expected_keys):
+    def configure(self, round_id, config_version, allowance, fee_rate,
+                  expected_keys, policy="whole_wait"):
+        if policy not in ("flight_first", "whole_wait"):
+            raise LedgerError("unknown settlement policy")
         expected = {
             str(flight).upper(): sorted({str(key) for key in keys})
             for flight, keys in expected_keys.items()
@@ -80,14 +113,15 @@ class BillingStore:
                     and prior["allowance"] == str(allowance)
                     and prior["fee_rate"] == str(fee_rate)
                     and prior["expected_keys"] == encoded
+                    and prior["policy"] == str(policy)
                 )
                 if not same:
                     raise LedgerError("round configuration is frozen")
             else:
                 self.connection.execute(
-                    "INSERT INTO rounds VALUES(?,?,?,?,?)",
+                    "INSERT INTO rounds VALUES(?,?,?,?,?,?)",
                     (round_id, int(config_version), str(allowance),
-                     str(fee_rate), encoded),
+                     str(fee_rate), encoded, str(policy)),
                 )
         return self.round_config(round_id)
 
@@ -97,11 +131,14 @@ class BillingStore:
         ).fetchone()
         if row is None:
             raise LedgerError("unknown round")
+        keys = [column for column in row.keys()]
+        policy = row["policy"] if "policy" in keys else "whole_wait"
         return {
             "round_id": row["round_id"],
             "config_version": row["config_version"],
             "allowance": row["allowance"],
             "fee_rate": row["fee_rate"],
+            "policy": policy,
             "expected_keys": {
                 flight: tuple(keys)
                 for flight, keys in json.loads(row["expected_keys"]).items()
@@ -234,6 +271,53 @@ class BillingStore:
                           row["fingerprint"])
             for row in self.connection.execute(query, args)
         ]
+
+    def save_round_state(self, round_id, policy, action, pending_flights,
+                         missing_segments, config_version, fingerprint):
+        encoded_pending = json.dumps(
+            sorted(pending_flights), separators=(",", ":")
+        )
+        encoded_missing = json.dumps(
+            {flight: sorted(keys) for flight, keys in missing_segments.items()},
+            sort_keys=True, separators=(",", ":"),
+        )
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO round_state VALUES(?,?,?,?,?,?,?,"
+                "strftime('%Y-%m-%dT%H:%M:%fZ','now')) "
+                "ON CONFLICT(round_id) DO UPDATE SET "
+                "policy=excluded.policy, action=excluded.action, "
+                "pending_flights=excluded.pending_flights, "
+                "missing_segments=excluded.missing_segments, "
+                "config_version=excluded.config_version, "
+                "fingerprint=excluded.fingerprint, updated_at=excluded.updated_at",
+                (round_id, str(policy), str(action), encoded_pending,
+                 encoded_missing, int(config_version), str(fingerprint)),
+            )
+
+    def round_state(self, round_id):
+        row = self.connection.execute(
+            "SELECT * FROM round_state WHERE round_id=?", (round_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "round_id": row["round_id"],
+            "policy": row["policy"],
+            "action": row["action"],
+            "pending_flights": json.loads(row["pending_flights"]),
+            "missing_segments": json.loads(row["missing_segments"]),
+            "config_version": row["config_version"],
+            "fingerprint": row["fingerprint"],
+            "updated_at": row["updated_at"],
+        }
+
+    def covered_flights(self, round_id):
+        """Flights already represented by an issued ticket."""
+        covered = set()
+        for ticket in self.tickets(round_id):
+            covered.update(ticket.flights)
+        return covered
 
     @staticmethod
     def _ticket(row):

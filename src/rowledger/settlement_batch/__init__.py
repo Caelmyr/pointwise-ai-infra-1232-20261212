@@ -1,5 +1,5 @@
 """Public settlement batch facade."""
-from .contracts import SettlementPlan
+from .contracts import FlightClaim, POLICIES, SettlementPlan
 from .matrix import (
     claim_target, fee_matrix, flight_scope_matrix, pending_flights,
     flight_claim_targets, pending_fee_total, plan_counts, plan_identity,
@@ -10,6 +10,8 @@ from .matrix import (
 from .planner import plan_settlement, settlement_scope
 
 __all__ = [
+    "FlightClaim",
+    "POLICIES",
     "SettlementPlan",
     "claim_target",
     "fee_matrix",

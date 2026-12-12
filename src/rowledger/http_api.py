@@ -9,6 +9,7 @@ ROUTES = (
     ("POST", "/v1/rounds"), ("POST", "/v1/segments"),
     ("GET", "/v1/report"), ("POST", "/v1/prepare"),
     ("POST", "/v1/claim"), ("GET", "/v1/audit"), ("GET", "/v1/snapshot"),
+    ("GET", "/v1/state"),
 )
 
 
@@ -56,6 +57,8 @@ def handler_for(workbench):
                     return self.send_json(200, workbench.audit(round_id))
                 if self.path.startswith("/v1/snapshot"):
                     return self.send_json(200, workbench.snapshot(round_id))
+                if self.path.startswith("/v1/state"):
+                    return self.send_json(200, workbench.state(round_id))
                 return self.send_json(404, {"error": "not found"})
             except Exception as error:
                 return self.send_json(400, {"error": str(error)})
@@ -69,6 +72,7 @@ def handler_for(workbench):
                         value.get("config_version", 52),
                         value.get("allowance", "20"),
                         value.get("fee_rate", "5"),
+                        value.get("policy", "whole_wait"),
                     )
                 elif self.path == "/v1/segments":
                     result = workbench.ingest(value["segments"])

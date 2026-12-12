@@ -13,6 +13,7 @@ class FlightTotals:
     segment_count: int
     closed: bool
     missing_keys: tuple[str, ...]
+    fingerprint: str
 
     def payload(self):
         return {
@@ -21,6 +22,7 @@ class FlightTotals:
             "segment_count": self.segment_count,
             "closed": self.closed,
             "missing_keys": list(self.missing_keys),
+            "fingerprint": self.fingerprint,
         }
 
 

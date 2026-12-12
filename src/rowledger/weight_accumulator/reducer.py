@@ -4,7 +4,7 @@ from decimal import Decimal
 from ..flight_alignment import align_flights
 from ..segment_intake import SegmentError
 from .contracts import FlightTotals, RoundTotals
-from .digest import settlement_fingerprint
+from .digest import flight_fingerprint, settlement_fingerprint
 
 
 def accumulate_round(
@@ -37,8 +37,14 @@ def accumulate_round(
             Decimal(0),
         )
         batch = batches[flight_id]
+        flight_ids = tuple(sorted(row.segment_id for row in rows))
+        digest = flight_fingerprint(
+            round_id, int(config_version), flight_id, weight, fee,
+            flight_ids, batch.missing_keys,
+        )
         totals.append(FlightTotals(
-            flight_id, weight, fee, len(rows), batch.closed, batch.missing_keys
+            flight_id, weight, fee, len(rows), batch.closed,
+            batch.missing_keys, digest,
         ))
     total_weight = sum((row.weight for row in totals), Decimal(0))
     total_fee = sum((row.overweight_fee for row in totals), Decimal(0))
